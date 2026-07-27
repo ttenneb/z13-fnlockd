@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: fedora@sha256:6c75d5bf57cb0fa5aa4b92c6a83c86c791644496d9ac230de7711f5b8ec3b898 # Fedora 44
+
+    steps:
+      - name: Install validation tools
+        run: dnf install -y git python3 rpm-build systemd-rpm-macros
+
+      - name: Check out repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Validate Python syntax
+        run: python3 -m py_compile z13-fnlockd
+
+      - name: Validate shell syntax
+        run: bash -n install.sh uninstall.sh publish-copr.sh
+
+      - name: Check release-version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '
+            $1 == "Version:" { version = $2; count++ }
+            END { if (count != 1) exit 1; print version }
+          ' z13-fnlockd.spec)
+          escaped_version=${version//./\\.}
+
+          test "$(grep -Ec "^VERSION=\\\${2:-v${escaped_version}}$" publish-copr.sh)" -eq 1
+          test "$(grep -Ec "^[[:space:]]*--commit v${escaped_version} \\\\$" COPR.md)" -eq 1
+          test "$(grep -Ec "^git archive .*--prefix=z13-fnlockd-${escaped_version}/ \\\\$" README.md)" -eq 1
+          test "$(grep -Ec "^[[:space:]]+-o ~/rpmbuild/SOURCES/z13-fnlockd-${escaped_version}\\.tar\\.gz v${escaped_version}$" README.md)" -eq 1
+
+      - name: Build RPM package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '$1 == "Version:" { print $2; exit }' z13-fnlockd.spec)
+          topdir=$RUNNER_TEMP/rpmbuild
+          mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git archive \
+            --format=tar.gz \
+            --prefix="z13-fnlockd-${version}/" \
+            --output="$topdir/SOURCES/z13-fnlockd-${version}.tar.gz" \
+            HEAD
+          rpmbuild --define "_topdir $topdir" -ba z13-fnlockd.spec
+          test -n "$(find "$topdir/RPMS" -type f -name 'z13-fnlockd-*.rpm' -print -quit)"
+          test -n "$(find "$topdir/SRPMS" -type f -name 'z13-fnlockd-*.src.rpm' -print -quit)"
