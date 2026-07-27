@@ -53,6 +53,7 @@ jobs:
           version=$(awk '$1 == "Version:" { print $2; exit }' z13-fnlockd.spec)
           topdir=$RUNNER_TEMP/rpmbuild
           mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git archive \
             --format=tar.gz \
             --prefix="z13-fnlockd-${version}/" \
