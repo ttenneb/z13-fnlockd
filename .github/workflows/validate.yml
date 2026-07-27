@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    container: fedora:44
+
+    steps:
+      - name: Install validation tools
+        run: dnf install -y git python3 rpm-build
+
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate Python syntax
+        run: python3 -m py_compile z13-fnlockd
+
+      - name: Validate shell syntax
+        run: bash -n install.sh uninstall.sh publish-copr.sh
+
+      - name: Validate RPM spec
+        run: rpmspec -P z13-fnlockd.spec >/dev/null
+
+      - name: Check release-version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk '$1 == "Version:" { print $2; exit }' z13-fnlockd.spec)
+          test -n "$version"
+          grep -Fq 'VERSION=${2:-v'"$version"'}' publish-copr.sh
+          grep -Fq -- "--commit v$version" COPR.md
+          grep -Fq "z13-fnlockd-$version.tar.gz v$version" README.md
