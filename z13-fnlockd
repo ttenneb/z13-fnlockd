@@ -240,10 +240,14 @@ class FnLockDaemon:
         self.emit_key(code, value)
 
     async def wait_for_device(self, path: Path) -> InputDevice:
-        while not path.exists():
-            LOG.warning("waiting for %s", path)
-            await asyncio.sleep(1)
-        return InputDevice(str(path))
+        while True:
+            try:
+                return InputDevice(str(path))
+            except OSError as exc:
+                # The by-id link disappears while the detachable keyboard is
+                # absent. Opening can also race with udev replacing that link.
+                LOG.warning("waiting for %s: %s", path, exc)
+                await asyncio.sleep(1)
 
     async def pump(self, device: InputDevice, label: str) -> None:
         LOG.info("grabbing %s: %s (%s)", label, device.name, device.path)
@@ -266,11 +270,45 @@ class FnLockDaemon:
             except OSError:
                 pass
 
-    async def run(self) -> None:
-        consumer = await self.wait_for_device(self.config.consumer_device)
-        keyboard = await self.wait_for_device(self.config.keyboard_device)
+    async def run_input_session(self) -> None:
+        """Forward events until either physical input device disconnects."""
+        consumer: InputDevice | None = None
+        keyboard: InputDevice | None = None
+        tasks: dict[asyncio.Task[None], str] = {}
+        try:
+            consumer = await self.wait_for_device(self.config.consumer_device)
+            keyboard = await self.wait_for_device(self.config.keyboard_device)
+            # Recreate uinput for every attachment. Closing the previous device
+            # releases any virtual keys whose physical release was lost during
+            # the disconnect (particularly important for modifier keys).
+            self.ui = UInput(UI_CAPS, name="z13-fnlockd virtual keyboard", version=1)
+            tasks = {
+                asyncio.create_task(self.pump(consumer, "consumer")): "consumer",
+                asyncio.create_task(self.pump(keyboard, "keyboard")): "keyboard",
+            }
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                label = tasks[task]
+                try:
+                    task.result()
+                except OSError as exc:
+                    LOG.warning("%s disconnected: %s", label, exc)
+                except Exception:
+                    LOG.exception("%s input loop failed", label)
+                else:
+                    LOG.warning("%s input stream ended", label)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for device in (consumer, keyboard):
+                if device is not None:
+                    device.close()
+            if self.ui is not None:
+                self.ui.close()
+                self.ui = None
 
-        self.ui = UInput(UI_CAPS, name="z13-fnlockd virtual keyboard", version=1)
+    async def run(self) -> None:
         self.write_state()
 
         stop = asyncio.Event()
@@ -278,16 +316,35 @@ class FnLockDaemon:
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
 
-        tasks = [
-            asyncio.create_task(self.pump(consumer, "consumer")),
-            asyncio.create_task(self.pump(keyboard, "keyboard")),
-        ]
-        await stop.wait()
-        LOG.info("stopping")
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        self.ui.close()
+        stop_task = asyncio.create_task(stop.wait())
+        session_task: asyncio.Task[None] | None = None
+        try:
+            while not stop.is_set():
+                session_task = asyncio.create_task(self.run_input_session())
+                done, _ = await asyncio.wait(
+                    (session_task, stop_task), return_when=asyncio.FIRST_COMPLETED
+                )
+                if stop_task in done:
+                    session_task.cancel()
+                    await asyncio.gather(session_task, return_exceptions=True)
+                    session_task = None
+                    break
+
+                # The keyboard was detached or an input loop failed. Reopen the
+                # stable by-id paths, preserving the current Fn-lock state.
+                await session_task
+                session_task = None
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+        finally:
+            LOG.info("stopping")
+            if session_task is not None:
+                session_task.cancel()
+                await asyncio.gather(session_task, return_exceptions=True)
+            stop_task.cancel()
+            await asyncio.gather(stop_task, return_exceptions=True)
 
 
 def parse_args() -> Config:
