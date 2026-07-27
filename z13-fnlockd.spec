@@ -1,5 +1,5 @@
 Name:           z13-fnlockd
-Version:        0.1.1
+Version:        0.1.2
 Release:        1%{?dist}
 Summary:        Software Fn-lock daemon for ASUS ROG Flow Z13 GZ302
 
@@ -54,6 +54,9 @@ install -D -m 0644 LICENSE %{buildroot}%{_licensedir}/%{name}/LICENSE
 %{_unitdir}/z13-fnlockd.service
 
 %changelog
+* Mon Jul 27 2026 Bennett Garcia <bennett.garcia@rutgers.edu> - 0.1.2-1
+- Reconnect input devices after keyboard detach and reattach
+
 * Mon Jul 20 2026 Bennett Garcia <bennett.garcia@rutgers.edu> - 0.1.1-1
 - Fix packaged systemd unit paths
 
